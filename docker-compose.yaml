@@ -1,0 +1,215 @@
+# =============================================================================
+# Calango Investimentos — Airflow 3.4 distribuído com CeleryExecutor
+#
+#   docker compose up -d            sobe o Airflow com 3 workers fixos
+#   docker compose ps               verifica a saúde dos serviços
+#   docker compose down -v          derruba tudo e apaga os volumes
+#
+# Baseado no docker-compose oficial do Airflow 3.4.0 (CeleryExecutor + Redis +
+# PostgreSQL), enxugado para rodar com ~4 GB de memória reservados ao Docker:
+#   - sem DAGs de exemplo e sem triggerer (o pipeline não usa tasks deferrable);
+#   - cada worker executa WORKER_CONCURRENCY tasks ao mesmo tempo (padrão 2,
+#     em vez das 16 do Airflow), o que deixa a capacidade de cada worker explícita;
+#   - workers sem o servidor de logs e sem a limpeza de bundles: os logs ficam
+#     na pasta ./logs compartilhada e os DAGs vêm da pasta local, sem versões;
+#   - Flower sempre ligado, para acompanhar os workers.
+# =============================================================================
+
+name: calango-airflow
+
+x-airflow-common: &airflow-common
+  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:3.4.0}
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql+psycopg://airflow:airflow@postgres/airflow
+    AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
+    AIRFLOW__CELERY__WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: America/Sao_Paulo
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-calango_jwt_secret}
+    AIRFLOW__API_AUTH__JWT_ISSUER: airflow
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./logs:/opt/airflow/logs
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on: &airflow-common-depends-on
+    redis:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+# Configuração comum dos workers do Celery.
+x-airflow-worker: &airflow-worker
+  <<: *airflow-common
+  command: celery worker --skip-serve-logs
+  healthcheck:
+    test: ["CMD-SHELL", 'celery --app airflow.providers.celery.executors.celery_executor.app inspect ping -d "celery@$${HOSTNAME}"']
+    interval: 30s
+    timeout: 10s
+    retries: 5
+    start_period: 30s
+  environment:
+    <<: *airflow-common-env
+    # O dumb-init repassa o SIGTERM só para o processo do Celery, que para de
+    # consumir a fila e espera as tasks em execução terminarem (warm shutdown).
+    DUMB_INIT_SETSID: "0"
+    AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_INTERVAL: '0'
+  restart: always
+  depends_on:
+    <<: *airflow-common-depends-on
+    airflow-apiserver:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+
+services:
+  # Banco de metadados do Airflow (DAGs, runs, estado das tasks)
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # Broker do Celery: o scheduler publica as tasks e os workers consomem
+  redis:
+    image: redis:7.2-bookworm
+    expose:
+      - 6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 30s
+      retries: 50
+      start_period: 30s
+    restart: always
+
+  # Roda uma vez: migra o banco de metadados, cria o usuário da UI e sai.
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/logs
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
+        /entrypoint airflow version
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+    user: "0:0"
+
+  # UI e API REST (http://localhost:8080) e Execution API usada pelos workers
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Agenda as runs e publica as tasks na fila do Celery
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Lê e serializa os arquivos de DAG
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Três workers fixos. O hostname fixo identifica cada um no Flower
+  # (celery@worker-1, celery@worker-2 e celery@worker-3).
+  airflow-worker-1:
+    <<: *airflow-worker
+    hostname: worker-1
+
+  airflow-worker-2:
+    <<: *airflow-worker
+    hostname: worker-2
+
+  airflow-worker-3:
+    <<: *airflow-worker
+    hostname: worker-3
+
+  # Monitor do Celery (http://localhost:5555): workers, filas e tasks
+  flower:
+    <<: *airflow-common
+    command: celery flower
+    ports:
+      - "5555:5555"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:5555/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # Utilitário: docker compose run --rm airflow-cli airflow dags list
+  airflow-cli:
+    <<: *airflow-common
+    profiles:
+      - debug
+    environment:
+      <<: *airflow-common-env
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    command:
+      - bash
+      - -c
+      - airflow
+
+volumes:
+  postgres-db-volume:
