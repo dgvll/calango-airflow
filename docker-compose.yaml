@@ -34,6 +34,8 @@ x-airflow-common: &airflow-common
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-calango_jwt_secret}
     AIRFLOW__API_AUTH__JWT_ISSUER: airflow
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    # Connection do banco da Calango, onde o pipeline grava os dados capturados.
+    AIRFLOW_CONN_CALANGO_DB: '{"conn_type": "postgres", "host": "calango-db", "port": 5432, "login": "calango", "password": "calango", "schema": "calango"}'
   volumes:
     - ./dags:/opt/airflow/dags
     - ./logs:/opt/airflow/logs
@@ -63,6 +65,8 @@ x-airflow-worker: &airflow-worker
   restart: always
   depends_on:
     <<: *airflow-common-depends-on
+    calango-db:
+      condition: service_healthy
     airflow-apiserver:
       condition: service_healthy
     airflow-init:
@@ -80,6 +84,25 @@ services:
       - postgres-db-volume:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # Banco da Calango: destino dos dados capturados, separado dos metadados do
+  # Airflow. Exposto em localhost:5433 para consultas (psql, DBeaver...).
+  calango-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: calango
+      POSTGRES_PASSWORD: calango
+      POSTGRES_DB: calango
+    volumes:
+      - calango-db-volume:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "calango", "-d", "calango"]
       interval: 10s
       retries: 5
       start_period: 5s
@@ -213,3 +236,4 @@ services:
 
 volumes:
   postgres-db-volume:
+  calango-db-volume:
