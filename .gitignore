@@ -1,0 +1,22 @@
+# Airflow
+logs/
+airflow.cfg
+airflow.db
+
+# Ambiente
+.env
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Imagens ficam fora do repositório (prints das evidências inclusive)
+*.png
+
+# Editores / SO
+.idea/
+.vscode/
+.DS_Store
