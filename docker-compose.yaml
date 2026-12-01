@@ -1,7 +1,15 @@
 # =============================================================================
 # Calango Investimentos — Airflow 3.4 distribuído com CeleryExecutor
 #
-#   docker compose up -d            sobe o Airflow com 3 workers fixos
+# Os workers ficam em perfis, um para cada topologia:
+#
+#   docker compose --profile fixos up -d
+#       etapa 1: 3 workers fixos (worker-1, worker-2 e worker-3)
+#
+#   docker compose --profile dinamicos up -d --scale airflow-worker=5
+#       etapa 2: N réplicas do mesmo serviço; rodar de novo com outro número
+#       muda a quantidade sem derrubar os outros serviços
+#
 #   docker compose ps               verifica a saúde dos serviços
 #   docker compose down -v          derruba tudo e apaga os volumes
 #
@@ -64,6 +72,9 @@ x-airflow-worker: &airflow-worker
     # consumir a fila e espera as tasks em execução terminarem (warm shutdown).
     DUMB_INIT_SETSID: "0"
     AIRFLOW__DAG_PROCESSOR__STALE_BUNDLE_CLEANUP_INTERVAL: '0'
+  # Ao parar um worker, o Docker espera até 5 min pelo warm shutdown antes de
+  # forçar o encerramento: tempo de sobra para as tasks em andamento terminarem.
+  stop_grace_period: 5m
   restart: always
   depends_on:
     <<: *airflow-common-depends-on
@@ -191,19 +202,33 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
-  # Três workers fixos. O hostname fixo identifica cada um no Flower
-  # (celery@worker-1, celery@worker-2 e celery@worker-3).
+  # Etapa 1 (perfil "fixos"): três workers declarados um a um. O hostname fixo
+  # identifica cada um no Flower (celery@worker-1, celery@worker-2 e celery@worker-3).
   airflow-worker-1:
     <<: *airflow-worker
+    profiles:
+      - fixos
     hostname: worker-1
 
   airflow-worker-2:
     <<: *airflow-worker
+    profiles:
+      - fixos
     hostname: worker-2
 
   airflow-worker-3:
     <<: *airflow-worker
+    profiles:
+      - fixos
     hostname: worker-3
+
+  # Etapas 2 e 3 (perfil "dinamicos"): um único serviço de worker, replicado
+  # quantas vezes for preciso com --scale. Cada réplica usa o ID do container
+  # como hostname (celery@<id> no Flower).
+  airflow-worker:
+    <<: *airflow-worker
+    profiles:
+      - dinamicos
 
   # Monitor do Celery (http://localhost:5555): workers, filas e tasks
   flower:
