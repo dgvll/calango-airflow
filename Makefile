@@ -2,13 +2,13 @@
 
 COMPOSE := docker compose
 PROJETO := calango-airflow
-TODOS_OS_PERFIS := --profile fixos --profile dinamicos --profile debug
+TODOS_OS_PERFIS := --profile fixos --profile dinamicos --profile autoscaling --profile debug
 WORKERS ?= 5
 RUNS ?= 5
 TEMPO ?= 20
 
 .DEFAULT_GOAL := ajuda
-.PHONY: ajuda setup build etapa1 etapa1-destruir etapa2 escalar pico status banco testes down limpar
+.PHONY: ajuda setup build etapa1 etapa1-destruir etapa2 escalar etapa3 logs-autoscaler pico status banco testes down limpar
 
 ajuda: ## Lista os comandos disponíveis
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  make %-18s %s\n", $$1, $$2}'
@@ -34,6 +34,12 @@ etapa2: ## Etapa 2: sobe os serviços com WORKERS workers dinâmicos (padrão 5)
 
 escalar: ## Etapa 2: muda para WORKERS workers sem derrubar os outros serviços
 	$(COMPOSE) --profile dinamicos up -d --wait --no-deps --scale airflow-worker=$(WORKERS) airflow-worker
+
+etapa3: ## Etapa 3: liga o autoscaler (de 1 a 5 workers conforme a carga)
+	$(COMPOSE) --profile dinamicos --profile autoscaling up -d --no-deps autoscaler
+
+logs-autoscaler: ## Acompanha as decisões do autoscaler (Ctrl+C para sair)
+	$(COMPOSE) --profile autoscaling logs -f --no-log-prefix autoscaler
 
 pico: ## Dispara RUNS execuções simultâneas do DAG, com TEMPO s por captura
 	python3 scripts/disparar_execucoes.py --execucoes $(RUNS) --tempo $(TEMPO)

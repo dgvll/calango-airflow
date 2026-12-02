@@ -10,6 +10,9 @@
 #       etapa 2: N réplicas do mesmo serviço; rodar de novo com outro número
 #       muda a quantidade sem derrubar os outros serviços
 #
+#   docker compose --profile dinamicos --profile autoscaling up -d --no-deps autoscaler
+#       etapa 3: o autoscaler passa a decidir a quantidade de réplicas (1 a 5)
+#
 #   docker compose ps               verifica a saúde dos serviços
 #   docker compose down -v          derruba tudo e apaga os volumes
 #
@@ -229,6 +232,36 @@ services:
     <<: *airflow-worker
     profiles:
       - dinamicos
+
+  # Etapa 3 (perfil "autoscaling"): ajusta sozinho a quantidade de réplicas do
+  # airflow-worker conforme a carga do Airflow (ver autoscaler/autoscaler.py).
+  autoscaler:
+    <<: *airflow-common
+    profiles:
+      - autoscaling
+    command: python /opt/autoscaler/autoscaler.py
+    environment:
+      <<: *airflow-common-env
+      AUTOSCALER_MIN_WORKERS: ${AUTOSCALER_MIN_WORKERS:-1}
+      AUTOSCALER_MAX_WORKERS: ${AUTOSCALER_MAX_WORKERS:-5}
+      AUTOSCALER_INTERVALO_S: ${AUTOSCALER_INTERVALO_S:-5}
+      AUTOSCALER_ESTABILIZACAO_S: ${AUTOSCALER_ESTABILIZACAO_S:-60}
+      AUTOSCALER_TOLERANCIA_PARADA_S: ${AUTOSCALER_TOLERANCIA_PARADA_S:-300}
+      PYTHONUNBUFFERED: "1"
+      TZ: America/Sao_Paulo
+    volumes:
+      - ./autoscaler:/opt/autoscaler:ro
+      - ./logs:/opt/airflow/logs
+      # API do Docker, para criar e remover os containers de worker.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # No Docker Desktop o socket pertence ao grupo 0 (o usuário do Airflow já
+    # está nele). No Docker Engine do Linux, use o grupo dono do socket:
+    # DOCKER_GID=$(stat -c %g /var/run/docker.sock) no .env.
+    group_add:
+      - "${DOCKER_GID:-0}"
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
 
   # Monitor do Celery (http://localhost:5555): workers, filas e tasks
   flower:
