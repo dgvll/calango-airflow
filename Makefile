@@ -4,9 +4,11 @@ COMPOSE := docker compose
 PROJETO := calango-airflow
 TODOS_OS_PERFIS := --profile fixos --profile dinamicos --profile debug
 WORKERS ?= 5
+RUNS ?= 5
+TEMPO ?= 20
 
 .DEFAULT_GOAL := ajuda
-.PHONY: ajuda setup build etapa1 etapa1-destruir etapa2 escalar status banco testes down limpar
+.PHONY: ajuda setup build etapa1 etapa1-destruir etapa2 escalar pico status banco testes down limpar
 
 ajuda: ## Lista os comandos disponíveis
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  make %-18s %s\n", $$1, $$2}'
@@ -32,6 +34,9 @@ etapa2: ## Etapa 2: sobe os serviços com WORKERS workers dinâmicos (padrão 5)
 
 escalar: ## Etapa 2: muda para WORKERS workers sem derrubar os outros serviços
 	$(COMPOSE) --profile dinamicos up -d --wait --no-deps --scale airflow-worker=$(WORKERS) airflow-worker
+
+pico: ## Dispara RUNS execuções simultâneas do DAG, com TEMPO s por captura
+	python3 scripts/disparar_execucoes.py --execucoes $(RUNS) --tempo $(TEMPO)
 
 status: ## Containers do projeto e uso de memória
 	@docker ps -a --filter label=com.docker.compose.project=$(PROJETO) --format 'table {{.Names}}\t{{.Status}}'
