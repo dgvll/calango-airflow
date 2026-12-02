@@ -4,8 +4,11 @@ A cada AUTOSCALER_INTERVALO_S segundos:
   1. lê no banco de metadados do Airflow quantas tasks estão na fila ou executando;
   2. calcula quantos workers dão conta: ceil(carga / slots por worker), entre o
      mínimo e o máximo definidos pela diretoria;
-  3. cria réplicas do serviço airflow-worker na hora, ou remove depois que a
-     carga ficou baixa durante a janela de estabilização.
+  3. cria réplicas do serviço airflow-worker na hora, ou drena réplicas ociosas
+     depois que a carga ficou baixa durante a janela de estabilização.
+
+Nenhum trabalho se perde ao reduzir: só saem workers sem task em execução, e a
+saída é um warm shutdown (o Celery termina o que estiver rodando antes de sair).
 """
 
 import logging
@@ -16,7 +19,7 @@ import time
 
 from carga import LeitorCarga
 from politica import Limites, PoliticaEscala, workers_necessarios
-from workers import Workers
+from workers import Workers, hostname
 
 log = logging.getLogger("autoscaler")
 
@@ -59,6 +62,9 @@ class Autoscaler:
             self.intervalo_s,
             self.estabilizacao_s,
         )
+        removidos = self.workers.limpar_parados()
+        if removidos:
+            log.info("réplicas paradas removidas: %s", ", ".join(removidos))
         while self.rodando:
             try:
                 self.ciclo()
@@ -74,33 +80,45 @@ class Autoscaler:
         agora = time.monotonic()
         carga = self.leitor.ler()
         ativos = self.workers.ativos()
+        drenando = self.workers.drenando()
         necessarios = workers_necessarios(carga.total, self.limites)
         alvo = self.politica.alvo(agora, carga.total, len(ativos))
 
-        acao = ""
+        acao, observacao = "", ""
         if alvo > len(ativos):
-            novos = [self.workers.criar() for _ in range(alvo - len(ativos))]
-            acao = f"SOBE +{len(novos)}: {', '.join(novos)}"
+            # Workers em drenagem ainda ocupam recursos: contam para o máximo.
+            vagas = self.limites.maximo - len(ativos) - drenando
+            novos = [self.workers.criar() for _ in range(min(alvo - len(ativos), vagas))]
+            if novos:
+                acao = f"SOBE +{len(novos)}: {', '.join(novos)}"
+            if len(novos) < alvo - len(ativos):
+                observacao = "aguardando drenagem para respeitar o máximo"
         elif alvo < len(ativos):
-            # Remove as réplicas mais novas primeiro.
-            excedentes = ativos[alvo:][::-1]
-            removidos = [self.workers.remover(container) for container in excedentes]
-            acao = f"DESCE -{len(removidos)}: {', '.join(removidos)}"
+            # Só desliga workers ociosos, das réplicas mais novas para as mais antigas.
+            ociosos = [c for c in reversed(ativos) if hostname(c) not in carga.ocupados]
+            escolhidos = ociosos[: len(ativos) - alvo]
+            for container in escolhidos:
+                self.workers.drenar(container)
+            if escolhidos:
+                acao = f"DESCE -{len(escolhidos)}: drenando {', '.join(c.name for c in escolhidos)}"
+            if len(escolhidos) < len(ativos) - alvo:
+                observacao = "workers ocupados: aguardando terminarem as tasks"
 
-        self._registrar(agora, carga, len(ativos), necessarios, alvo, acao)
+        self._registrar(agora, carga, len(ativos), drenando, necessarios, alvo, acao, observacao)
 
-    def _registrar(self, agora, carga, ativos, necessarios, alvo, acao) -> None:
-        estado = (carga.fila, carga.executando, ativos, alvo)
+    def _registrar(self, agora, carga, ativos, drenando, necessarios, alvo, acao, observacao) -> None:
+        estado = (carga.fila, carga.executando, ativos, drenando, alvo, observacao)
         if acao or estado != self._ultimo_estado or agora - self._ultimo_log >= HEARTBEAT_S:
             log.info(
-                "fila=%2d executando=%2d | workers=%d (%2d slots) | necessários=%d alvo=%d%s",
+                "fila=%2d executando=%2d | workers=%d (%2d slots)%s | necessários=%d alvo=%d%s",
                 carga.fila,
                 carga.executando,
                 ativos,
                 ativos * self.limites.slots_por_worker,
+                f" drenando={drenando}" if drenando else "",
                 necessarios,
                 alvo,
-                f" | {acao}" if acao else "",
+                "".join(f" | {texto}" for texto in (acao, observacao) if texto),
             )
             self._ultimo_estado = estado
             self._ultimo_log = agora

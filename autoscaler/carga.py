@@ -1,6 +1,6 @@
 """Leitura da carga no banco de metadados do Airflow."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import psycopg
 
@@ -11,11 +11,20 @@ FROM task_instance
 WHERE state IN ('queued', 'running')
 """
 
+# Hostname dos workers com alguma task em execução (o Airflow grava o
+# hostname do worker na task instance quando ela começa a rodar).
+CONSULTA_OCUPADOS = """
+SELECT DISTINCT hostname
+FROM task_instance
+WHERE state = 'running' AND coalesce(hostname, '') <> ''
+"""
+
 
 @dataclass(frozen=True)
 class Carga:
     fila: int
     executando: int
+    ocupados: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def total(self) -> int:
@@ -44,4 +53,6 @@ class LeitorCarga:
         with self._conexao.cursor() as cursor:
             cursor.execute(CONSULTA_CARGA)
             fila, executando = cursor.fetchone()
-        return Carga(fila=fila, executando=executando)
+            cursor.execute(CONSULTA_OCUPADOS)
+            ocupados = frozenset(linha[0] for linha in cursor.fetchall())
+        return Carga(fila=fila, executando=executando, ocupados=ocupados)
