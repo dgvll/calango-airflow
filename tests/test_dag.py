@@ -46,6 +46,10 @@ def test_tres_capturas_em_paralelo_entre_preparo_e_consolidacao(dag):
         assert captura.downstream_task_ids == {"consolidar_cargas"}
 
 
+def test_tempo_de_processamento_simulado_e_parametrizavel(dag):
+    assert dag.params["tempo_processamento"] == 20
+
+
 def test_capturas_resilientes_a_falhas_da_api(dag):
     for task_id in CAPTURAS:
         captura = dag.get_task(task_id)

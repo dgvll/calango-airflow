@@ -12,14 +12,15 @@ vão direto da API para o banco.
 
 import logging
 import socket
+import time
 from datetime import datetime, timedelta, timezone
 
 import pendulum
-from airflow.sdk import dag, task
+from airflow.sdk import Param, dag, task
 
 from calango import banco, transformacoes
 from calango.api import buscar_entidade
-from calango.config import ENTIDADES, TIMEZONE
+from calango.config import ENTIDADES, TEMPO_PROCESSAMENTO_PADRAO, TIMEZONE
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,15 @@ log = logging.getLogger(__name__)
         "retries": 2,
         "retry_delay": timedelta(seconds=30),
     },
+    params={
+        "tempo_processamento": Param(
+            TEMPO_PROCESSAMENTO_PADRAO,
+            type="integer",
+            minimum=0,
+            maximum=600,
+            description="Segundos de processamento simulado em cada captura.",
+        ),
+    },
     tags=["calango", "marketplace", "celery"],
     doc_md=__doc__,
 )
@@ -51,7 +61,7 @@ def calango_captura_fakestore():
         retry_exponential_backoff=True,
         max_retry_delay=timedelta(minutes=2),
     )
-    def capturar(entidade: str, schema: str, ti=None, run_id=None) -> dict:
+    def capturar(entidade: str, schema: str, params=None, ti=None, run_id=None) -> dict:
         """Busca uma entidade na API, normaliza e grava no banco.
 
         Registra a captura em controle.cargas (com o worker que a executou) e
@@ -63,6 +73,12 @@ def calango_captura_fakestore():
 
         registros = buscar_entidade(entidade)
         tabelas = transformacoes.normalizar(entidade, registros)
+
+        segundos = int(params["tempo_processamento"])
+        if segundos:
+            log.info("Simulando %d s de processamento de %s", segundos, entidade)
+            time.sleep(segundos)
+
         linhas = banco.gravar(tabelas, run_id, schema=schema)
 
         fim = datetime.now(timezone.utc)
