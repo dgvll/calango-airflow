@@ -18,6 +18,7 @@ import sys
 import time
 
 from carga import LeitorCarga
+from metricas import RegistroMetricas
 from politica import Limites, PoliticaEscala, workers_necessarios
 from workers import Workers, hostname
 
@@ -45,6 +46,9 @@ class Autoscaler:
             servico=os.getenv("AUTOSCALER_SERVICO", "airflow-worker"),
             tolerancia_parada_s=_inteiro("AUTOSCALER_TOLERANCIA_PARADA_S", 300),
         )
+        self.metricas = RegistroMetricas(
+            os.getenv("AUTOSCALER_PASTA_METRICAS", "/opt/airflow/logs/autoscaler")
+        )
         self.rodando = True
         self._ultimo_estado = None
         self._ultimo_log = 0.0
@@ -62,6 +66,7 @@ class Autoscaler:
             self.intervalo_s,
             self.estabilizacao_s,
         )
+        log.info("métricas de cada ciclo em logs/autoscaler/%s", self.metricas.arquivo.name)
         removidos = self.workers.limpar_parados()
         if removidos:
             log.info("réplicas paradas removidas: %s", ", ".join(removidos))
@@ -105,6 +110,16 @@ class Autoscaler:
                 observacao = "workers ocupados: aguardando terminarem as tasks"
 
         self._registrar(agora, carga, len(ativos), drenando, necessarios, alvo, acao, observacao)
+        self.metricas.registrar(
+            fila=carga.fila,
+            executando=carga.executando,
+            carga=carga.total,
+            workers=len(ativos),
+            drenando=drenando,
+            necessarios=necessarios,
+            alvo=alvo,
+            acao=acao,
+        )
 
     def _registrar(self, agora, carga, ativos, drenando, necessarios, alvo, acao, observacao) -> None:
         estado = (carga.fila, carga.executando, ativos, drenando, alvo, observacao)
