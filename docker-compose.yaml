@@ -291,6 +291,7 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags
       - ./logs:/opt/airflow/logs
+      - ./autoscaler:/opt/airflow/autoscaler
       - ./tests:/opt/airflow/tests
       - ./pytest.ini:/opt/airflow/pytest.ini
     environment:
