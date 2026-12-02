@@ -15,3 +15,4 @@ ENTIDADES = ("users", "products", "carts")
 # Banco da Calango: Connection definida no docker-compose (AIRFLOW_CONN_CALANGO_DB).
 POSTGRES_CONN_ID = "calango_db"
 SCHEMA_DADOS = "marketplace"
+SCHEMA_CONTROLE = "controle"

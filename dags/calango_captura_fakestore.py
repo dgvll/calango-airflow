@@ -12,8 +12,7 @@ vão direto da API para o banco.
 
 import logging
 import socket
-import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pendulum
 from airflow.sdk import dag, task
@@ -52,21 +51,40 @@ def calango_captura_fakestore():
         retry_exponential_backoff=True,
         max_retry_delay=timedelta(minutes=2),
     )
-    def capturar(entidade: str, schema: str, run_id=None) -> dict:
+    def capturar(entidade: str, schema: str, ti=None, run_id=None) -> dict:
         """Busca uma entidade na API, normaliza e grava no banco.
 
-        Devolve só um resumo pequeno, que vira XCom automaticamente.
+        Registra a captura em controle.cargas (com o worker que a executou) e
+        devolve só um resumo pequeno, que vira XCom automaticamente.
         """
-        inicio = time.monotonic()
+        worker = socket.gethostname()
+        inicio = datetime.now(timezone.utc)
+        log.info("Capturando %s no worker %s", entidade, worker)
+
         registros = buscar_entidade(entidade)
         tabelas = transformacoes.normalizar(entidade, registros)
         linhas = banco.gravar(tabelas, run_id, schema=schema)
+
+        fim = datetime.now(timezone.utc)
+        banco.registrar_carga(
+            {
+                "dag_id": ti.dag_id,
+                "run_id": run_id,
+                "task_id": ti.task_id,
+                "tentativa": ti.try_number,
+                "entidade": entidade,
+                "registros": len(registros),
+                "worker": worker,
+                "inicio": inicio,
+                "fim": fim,
+            }
+        )
         resumo = {
             "entidade": entidade,
             "registros": len(registros),
             "linhas_gravadas": linhas,
-            "worker": socket.gethostname(),
-            "duracao_s": round(time.monotonic() - inicio, 1),
+            "worker": worker,
+            "duracao_s": round((fim - inicio).total_seconds(), 1),
         }
         log.info("Captura de %s concluída: %s", entidade, resumo)
         return resumo

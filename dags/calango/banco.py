@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from calango.config import POSTGRES_CONN_ID, SCHEMA_DADOS
+from calango.config import POSTGRES_CONN_ID, SCHEMA_CONTROLE, SCHEMA_DADOS
 
 # Chave primária de cada tabela, usada no upsert (INSERT ... ON CONFLICT DO UPDATE).
 CHAVES = {
@@ -63,6 +63,22 @@ CREATE TABLE IF NOT EXISTS {schema}.carrinho_itens (
     atualizado_em TIMESTAMPTZ    NOT NULL,
     PRIMARY KEY (carrinho_id, produto_id)
 );
+
+-- Uma linha por captura: mostra em qual worker cada task rodou e quanto durou.
+CREATE SCHEMA IF NOT EXISTS {schema_controle};
+
+CREATE TABLE IF NOT EXISTS {schema_controle}.cargas (
+    id            BIGSERIAL      PRIMARY KEY,
+    dag_id        TEXT           NOT NULL,
+    run_id        TEXT           NOT NULL,
+    task_id       TEXT           NOT NULL,
+    tentativa     INTEGER        NOT NULL,
+    entidade      TEXT           NOT NULL,
+    registros     INTEGER        NOT NULL,
+    worker        TEXT           NOT NULL,
+    inicio        TIMESTAMPTZ    NOT NULL,
+    fim           TIMESTAMPTZ    NOT NULL
+);
 """
 
 
@@ -71,8 +87,8 @@ def _hook() -> PostgresHook:
 
 
 def criar_estrutura(schema: str = SCHEMA_DADOS) -> str:
-    """Cria o schema e as tabelas, se ainda não existirem (seguro rodar sempre)."""
-    _hook().run(DDL.format(schema=schema))
+    """Cria os schemas e as tabelas, se ainda não existirem (seguro rodar sempre)."""
+    _hook().run(DDL.format(schema=schema, schema_controle=SCHEMA_CONTROLE))
     return schema
 
 
@@ -100,3 +116,13 @@ def gravar(tabelas: dict[str, list[dict]], run_id: str, schema: str = SCHEMA_DAD
         )
         total += len(registros)
     return total
+
+
+def registrar_carga(carga: dict) -> None:
+    """Acrescenta uma linha em controle.cargas (modo append, uma por captura)."""
+    colunas = ["dag_id", "run_id", "task_id", "tentativa", "entidade", "registros", "worker", "inicio", "fim"]
+    _hook().insert_rows(
+        table=f"{SCHEMA_CONTROLE}.cargas",
+        rows=[tuple(carga[coluna] for coluna in colunas)],
+        target_fields=colunas,
+    )
