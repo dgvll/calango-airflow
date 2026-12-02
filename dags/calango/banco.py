@@ -86,9 +86,24 @@ def _hook() -> PostgresHook:
     return PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
 
 
+# Chave do advisory lock que serializa a criação da estrutura entre runs.
+LOCK_ESTRUTURA = 2_002_202_601
+
+
 def criar_estrutura(schema: str = SCHEMA_DADOS) -> str:
-    """Cria os schemas e as tabelas, se ainda não existirem (seguro rodar sempre)."""
-    _hook().run(DDL.format(schema=schema, schema_controle=SCHEMA_CONTROLE))
+    """Cria os schemas e as tabelas, se ainda não existirem (seguro rodar sempre).
+
+    No pico, várias runs chegam aqui ao mesmo tempo. Dois CREATE ... IF NOT
+    EXISTS simultâneos podem colidir no catálogo do Postgres (UniqueViolation),
+    então a transação pega um advisory lock antes do DDL: uma run espera a
+    outra terminar, e a segunda só confirma que tudo já existe.
+    """
+    _hook().run(
+        [
+            f"SELECT pg_advisory_xact_lock({LOCK_ESTRUTURA})",
+            DDL.format(schema=schema, schema_controle=SCHEMA_CONTROLE),
+        ]
+    )
     return schema
 
 
