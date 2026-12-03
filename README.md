@@ -141,6 +141,8 @@ Os parâmetros ficam no `.env`: `AUTOSCALER_MIN_WORKERS`, `AUTOSCALER_MAX_WORKER
 ├── scripts/
 │   ├── disparar_execucoes.py      simula o pico (runs simultâneas pela API REST)
 │   └── consultas_banco.sql        consultas do `make banco`
+├── relatorio/
+│   └── relatorio.pdf              relatório de execução com os prints de cada etapa
 └── tests/                         DAG, normalização e política de escala
 ```
 
@@ -187,6 +189,10 @@ make banco              # registros por tabela e capturas por worker
 make status             # containers do projeto e uso de memória
 make testes             # pytest no container airflow-cli
 ```
+
+### Relatório
+
+O relatório de execução está em [`relatorio/relatorio.pdf`](relatorio/relatorio.pdf). Ele traz os prints de cada etapa (terminal, Airflow e Flower) e o gráfico da capacidade acompanhando a demanda durante o pico, montado a partir das métricas do autoscaler.
 
 ### Derrubar o ambiente
 
